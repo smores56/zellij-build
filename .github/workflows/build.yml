@@ -121,8 +121,10 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
+            # Not `--prerelease`: mise omits prerelease-marked releases from
+            # version resolution, and it is the one consumer that must find
+            # this tag. The tag name already says what the release is.
             gh release create "$TAG" dist/* \
-              --prerelease \
               --title "zellij ${REF:0:7}" \
               --notes "Built from https://github.com/zellij-org/zellij/commit/$REF (unreleased 0.47.0). Not an upstream release; delete this once 0.47.0 ships."
           fi
