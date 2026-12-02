@@ -1,0 +1,128 @@
+name: build
+
+# Zellij at a pinned upstream commit, built once per pin and published as a
+# release tagged with that commit. Consumers pin the tag, never a branch.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Upstream zellij commit to build instead of zellij.sha
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.pin.outputs.ref }}
+      tag: ${{ steps.pin.outputs.tag }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - id: pin
+        env:
+          REQUESTED: ${{ inputs.ref }}
+        run: |
+          ref=${REQUESTED:-$(cat zellij.sha)}
+          if [[ ! $ref =~ ^[0-9a-f]{40}$ ]]; then
+            echo "zellij.sha must hold a full 40-character commit sha, got '$ref'" >&2
+            exit 1
+          fi
+          echo "ref=$ref" >>"$GITHUB_OUTPUT"
+          echo "tag=zellij-${ref:0:7}" >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: pin
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            builder: cross
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            builder: cargo
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            builder: cargo
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: zellij-org/zellij
+          ref: ${{ needs.pin.outputs.ref }}
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2.8.0
+        with:
+          key: ${{ matrix.target }}
+      # The pinned toolchain comes from the repository's rust-toolchain.toml.
+      - run: rustup target add ${{ matrix.target }}
+      - if: matrix.builder == 'cross'
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.62.0
+        with:
+          tool: cross
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+          BUILDER: ${{ matrix.builder }}
+        run: |
+          if [ "$BUILDER" = cross ]; then
+            cross build --release --target "$TARGET"
+          else
+            cargo build --release --target "$TARGET"
+          fi
+      # The whole point of this pin: a binary without `remote` is the old one.
+      - name: Verify the feature this build exists for
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          bin="target/$TARGET/release/zellij"
+          "$bin" --version
+          "$bin" --help | grep -qw remote
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p dist
+          tarball="zellij-$TARGET.tar.gz"
+          tar -czf "dist/$tarball" -C "target/$TARGET/release" zellij
+          test "$(tar -tzf "dist/$tarball")" = zellij
+          (cd dist && sha256sum "$tarball" >"zellij-$TARGET.sha256sum")
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [pin, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.pin.outputs.tag }}
+      REF: ${{ needs.pin.outputs.ref }}
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --prerelease \
+              --title "zellij ${REF:0:7}" \
+              --notes "Built from https://github.com/zellij-org/zellij/commit/$REF (unreleased 0.47.0). Not an upstream release; delete this once 0.47.0 ships."
+          fi
