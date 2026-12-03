@@ -1,10 +1,16 @@
 name: build
 
-# Zellij at a pinned upstream commit, built once per pin and published as a
-# release tagged with that commit. Consumers pin the tag, never a branch.
+# Zellij at a pinned upstream commit plus the patch series in `patches/`, built
+# once per release and published as a release tagged with that commit and
+# patch version. Consumers pin the tag, never a branch.
 on:
   push:
     branches: [main]
+    paths:
+      - zellij.sha
+      - patches/**
+      - patches.version
+      - .github/workflows/build.yml
   workflow_dispatch:
     inputs:
       ref:
@@ -34,8 +40,20 @@ jobs:
             echo "zellij.sha must hold a full 40-character commit sha, got '$ref'" >&2
             exit 1
           fi
+          patch_version=$(cat patches.version)
+          if [[ ! $patch_version =~ ^[1-9][0-9]*$ ]]; then
+            echo "patches.version must hold a positive integer, got '$patch_version'" >&2
+            exit 1
+          fi
+          if ! compgen -G 'patches/*.patch' >/dev/null; then
+            echo "patches/ contains no patch files" >&2
+            exit 1
+          fi
           echo "ref=$ref" >>"$GITHUB_OUTPUT"
-          echo "tag=zellij-${ref:0:7}" >>"$GITHUB_OUTPUT"
+          # Bump patches.version whenever the patch series changes; the tag is
+          # the pin plus that number, so a changed patch can never overwrite an
+          # existing release.
+          echo "tag=zellij-${ref:0:7}-p${patch_version}" >>"$GITHUB_OUTPUT"
 
   build:
     needs: pin
@@ -54,21 +72,36 @@ jobs:
             builder: cargo
     runs-on: ${{ matrix.runner }}
     steps:
+      # Our repository first, for patches/. Upstream goes in a subdirectory so
+      # both are present while the pinned toolchain stays authoritative.
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: zellij-org/zellij
           ref: ${{ needs.pin.outputs.ref }}
+          path: zellij-src
           persist-credentials: false
+      - name: Apply the patch series
+        run: |
+          for patch in "$GITHUB_WORKSPACE"/patches/*.patch; do
+            git -C zellij-src apply --check "$patch"
+            git -C zellij-src apply "$patch"
+          done
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2.8.0
         with:
           key: ${{ matrix.target }}
+          workspaces: zellij-src -> target
       # The pinned toolchain comes from the repository's rust-toolchain.toml.
       - run: rustup target add ${{ matrix.target }}
+        working-directory: zellij-src
       - if: matrix.builder == 'cross'
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.62.0
         with:
           tool: cross
       - name: Build
+        working-directory: zellij-src
         env:
           TARGET: ${{ matrix.target }}
           BUILDER: ${{ matrix.builder }}
@@ -80,6 +113,7 @@ jobs:
           fi
       # The whole point of this pin: a binary without `remote` is the old one.
       - name: Verify the feature this build exists for
+        working-directory: zellij-src
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -87,6 +121,7 @@ jobs:
           "$bin" --version
           "$bin" --help | grep -qw remote
       - name: Package
+        working-directory: zellij-src
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -98,7 +133,7 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         with:
           name: ${{ matrix.target }}
-          path: dist/*
+          path: zellij-src/dist/*
           if-no-files-found: error
 
   release:
@@ -118,13 +153,15 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Published assets are immutable: a patch or pin change bumps the
+          # tag instead. Never clobber a release, including the pristine line.
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            # Not `--prerelease`: mise omits prerelease-marked releases from
-            # version resolution, and it is the one consumer that must find
-            # this tag. The tag name already says what the release is.
-            gh release create "$TAG" dist/* \
-              --title "zellij ${REF:0:7}" \
-              --notes "Built from https://github.com/zellij-org/zellij/commit/$REF (unreleased 0.47.0). Not an upstream release; delete this once 0.47.0 ships."
+            echo "release $TAG already exists; bump patches.version instead of re-uploading" >&2
+            exit 1
           fi
+          # Not `--prerelease`: mise omits prerelease-marked releases from
+          # version resolution, and it is the one consumer that must find
+          # this tag. The tag name already says what the release is.
+          gh release create "$TAG" dist/* \
+            --title "zellij ${REF:0:7} (patched)" \
+            --notes "Built from https://github.com/zellij-org/zellij/commit/$REF (unreleased 0.47.0) with the patch series in smores56/zellij-build. Not an upstream release; delete this once 0.47.0 ships."

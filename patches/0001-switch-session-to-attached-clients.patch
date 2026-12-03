@@ -1,0 +1,188 @@
+diff --git a/zellij-server/src/lib.rs b/zellij-server/src/lib.rs
+index 95c438b1..b6c34e08 100644
+--- a/zellij-server/src/lib.rs
++++ b/zellij-server/src/lib.rs
+@@ -1673,6 +1673,19 @@ impl SessionState {
+     pub fn client_ids(&self) -> Vec<ClientId> {
+         self.clients.keys().copied().collect()
+     }
++    /// Clients that actually attached and render a UI. Unlike `client_ids`, this excludes pipe
++    /// and ephemeral CLI connections, which hold a client id without `set_client_data`.
++    pub fn attached_client_ids(&self) -> Vec<ClientId> {
++        let pipe_ids: HashSet<ClientId> = self.pipes.values().copied().collect();
++        let mut client_ids: Vec<ClientId> = self
++            .clients
++            .iter()
++            .filter(|(client_id, data)| data.is_some() && !pipe_ids.contains(client_id))
++            .map(|(client_id, _)| *client_id)
++            .collect();
++        client_ids.sort();
++        client_ids
++    }
+     pub fn watcher_client_ids(&self) -> Vec<ClientId> {
+         self.watchers.keys().copied().collect()
+     }
+diff --git a/zellij-server/src/route.rs b/zellij-server/src/route.rs
+index ea3e53c8..61031be2 100644
+--- a/zellij-server/src/route.rs
++++ b/zellij-server/src/route.rs
+@@ -383,6 +383,40 @@ pub(crate) fn route_action(
+         os_input,
+         is_cli_client,
+         None,
++        None,
++    )
++}
++
++// A CLI client has no client identity of its own (it neither attaches nor renders), so actions
++// that must reach a real client are resolved through `last_active_client`. When no client has
++// typed yet there is no such identity; the caller passes the session's attached clients here so
++// `SwitchSession` can reach them instead of the ephemeral CLI connection, which drops it.
++pub(crate) fn route_action_with_switch_session_clients(
++    action: Action,
++    client_id: ClientId,
++    cli_client_id: Option<ClientId>,
++    pane_id: Option<PaneId>,
++    senders: ThreadSenders,
++    default_shell: Option<TerminalAction>,
++    seen_cli_pipes: Option<&mut HashSet<String>>,
++    default_mode: InputMode,
++    os_input: Option<Box<dyn ServerOsApi>>,
++    is_cli_client: bool,
++    switch_session_clients: Option<Vec<ClientId>>,
++) -> Result<(bool, Option<ActionCompletionResult>)> {
++    route_action_with_origin(
++        action,
++        client_id,
++        cli_client_id,
++        pane_id,
++        senders,
++        default_shell,
++        seen_cli_pipes,
++        default_mode,
++        os_input,
++        is_cli_client,
++        None,
++        switch_session_clients,
+     )
+ }
+ 
+@@ -416,9 +450,11 @@ pub(crate) fn route_bound_mouse_action(
+         None,
+         false,
+         origin_pane_id,
++        None,
+     )
+ }
+ 
++#[allow(clippy::too_many_arguments)]
+ fn route_action_with_origin(
+     action: Action,
+     client_id: ClientId,
+@@ -431,6 +467,7 @@ fn route_action_with_origin(
+     os_input: Option<Box<dyn ServerOsApi>>,
+     is_cli_client: bool,
+     origin_pane_id: Option<PaneId>,
++    switch_session_clients: Option<Vec<ClientId>>,
+ ) -> Result<(bool, Option<ActionCompletionResult>)> {
+     let mut should_break = false;
+     let err_context = || format!("failed to route action for client {client_id}");
+@@ -1792,22 +1829,36 @@ fn route_action_with_origin(
+                     switch_context: None,
+                     remote_url: None,
+                 };
+-                let instruction = if close_current {
+-                    ServerInstruction::SwitchSessionAndCloseCurrent(
+-                        connect_to_session,
+-                        client_id,
+-                        Some(NotificationEnd::new(completion_tx)),
+-                    )
+-                } else {
+-                    ServerInstruction::SwitchSession(
+-                        connect_to_session,
+-                        client_id,
+-                        Some(NotificationEnd::new(completion_tx)),
+-                    )
+-                };
+-                senders
+-                    .send_to_server(instruction)
+-                    .with_context(err_context)?;
++                let target_client_ids = switch_session_clients
++                    .filter(|client_ids| !client_ids.is_empty())
++                    .unwrap_or_else(|| vec![client_id]);
++                let last_target = target_client_ids.len() - 1;
++                // Only one `NotificationEnd` may carry the channel: clones signal nothing, so
++                // completion fires when the last client's switch is processed.
++                let mut completion = Some(NotificationEnd::new(completion_tx));
++                for (index, target_client_id) in target_client_ids.into_iter().enumerate() {
++                    let completion = if index == last_target {
++                        completion.take()
++                    } else {
++                        completion.as_ref().map(|completion| completion.clone())
++                    };
++                    let instruction = if close_current {
++                        ServerInstruction::SwitchSessionAndCloseCurrent(
++                            connect_to_session.clone(),
++                            target_client_id,
++                            completion,
++                        )
++                    } else {
++                        ServerInstruction::SwitchSession(
++                            connect_to_session.clone(),
++                            target_client_id,
++                            completion,
++                        )
++                    };
++                    senders
++                        .send_to_server(instruction)
++                        .with_context(err_context)?;
++                }
+                 should_break = true;
+             } else {
+                 drop(completion_tx); // no need to wait, this is a no-op
+@@ -3226,6 +3277,7 @@ pub(crate) fn route_thread_main(
+                                         Some(os_input.clone()),
+                                         false,
+                                         origin_pane_id,
++                                        None,
+                                     ) {
+                                         Ok(route_action_should_break) => {
+                                             if route_action_should_break.0 {
+@@ -3262,6 +3314,20 @@ pub(crate) fn route_thread_main(
+                             } else {
+                                 maybe_client_id.unwrap_or(client_id)
+                             };
++                            // `last_active_client` is only set by a keystroke, so a freshly
++                            // attached session has none and the resolution above falls back to
++                            // the ephemeral CLI connection. `SwitchSession` is executed by the
++                            // client (which the CLI connection is not), so a CLI switch with no
++                            // last active client goes to every attached client instead.
++                            let switch_session_clients = if is_cli_client
++                                && maybe_client_id.is_none()
++                                && matches!(&action, Action::SwitchSession { .. })
++                                && session_state.read().unwrap().get_last_active_client().is_none()
++                            {
++                                Some(session_state.read().unwrap().attached_client_ids())
++                            } else {
++                                None
++                            };
+ 
+                             // Send user input to plugin thread for logging
+                             if let Some(ref senders) = senders {
+@@ -3311,7 +3377,7 @@ pub(crate) fn route_thread_main(
+                             if let Some((senders, default_shell, client_input_mode)) =
+                                 session_data_assets
+                             {
+-                                match route_action(
++                                match route_action_with_switch_session_clients(
+                                     action,
+                                     client_id,
+                                     Some(cli_client_id),
+@@ -3322,6 +3388,7 @@ pub(crate) fn route_thread_main(
+                                     client_input_mode,
+                                     Some(os_input.clone()),
+                                     is_cli_client,
++                                    switch_session_clients,
+                                 ) {
+                                     Ok(route_action_should_break) => {
+                                         if route_action_should_break.0 {
