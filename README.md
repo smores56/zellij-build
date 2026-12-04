@@ -24,7 +24,7 @@ The pristine line is frozen from here on: this workflow now publishes only the
 patched line. If a future pin needs an unpatched build, use an upstream release
 or dispatch the workflow from a commit before this file gained the patch step.
 
-## The patch
+## The patches
 
 `patches/0001-switch-session-to-attached-clients.patch` touches
 `zellij-server/src/route.rs` and `zellij-server/src/lib.rs`. A CLI client has no
@@ -36,6 +36,26 @@ out to every attached client when no client has typed yet. Every other action
 and every non-CLI client keeps the old behaviour, so a stock, unpatched client
 still attaches and works normally.
 
+`patches/0002-terminal-font-fallback.patch` adds `font_fallback` to the
+`terminal` block: font families tried in order for characters the main font
+lacks, before the bundled symbols, CJK and emoji faces and before the system's
+fallback. Without it, a main font missing a glyph gets whatever the platform
+list picks; on macOS that is a hard-coded Menlo-first list that a user cannot
+change, so Claude Code's spinner glyphs (`✢✳✶✻✽`) come from Menlo while `·`
+comes from the main font. A family that does not resolve is skipped with a
+warning, and leaving the key out keeps the old behaviour exactly.
+
+    terminal {
+        font "Google Sans Code"
+        font_fallback "Iosevka Term" "Symbols Nerd Font Mono"
+    }
+
+The Settings screen's source lists the key too, but release builds embed the
+prebuilt `zellij-utils/assets/plugins/configuration.wasm`, which this series
+does not rebuild, so set it in `config.kdl`.
+
+This patch is not proposed upstream; it lives only in this series.
+
 ## Consumers
 
 - dotfiles — the `github:smores56/zellij-build` backend in `global/config.toml`,
@@ -43,5 +63,6 @@ still attaches and works normally.
 - homelab-platform — `ZELLIJ_BUILD_TAG` in `lib/pins.env`, fetched by the server
   and laptop Containerfiles.
 
-Delete this repository once 0.47.0 is released and carries its own fix; the
+Delete this repository once 0.47.0 is released, carries its own fix and
+offers a fallback font list (or `font_fallback` is no longer wanted); the
 pristine release disappears with it.
