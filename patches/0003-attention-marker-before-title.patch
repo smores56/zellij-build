@@ -1,0 +1,34 @@
+diff --git a/zellij-server/src/ui/pane_boundaries_frame.rs b/zellij-server/src/ui/pane_boundaries_frame.rs
+index 5027c86a..d00e8757 100644
+--- a/zellij-server/src/ui/pane_boundaries_frame.rs
++++ b/zellij-server/src/ui/pane_boundaries_frame.rs
+@@ -569,15 +569,15 @@ impl PaneFrame {
+         }
+         let marker_text = format!("{} ", marker.text);
+         let marker_width = marker_text.width();
+-        let (mut title_chars, title_width) =
++        let (title_chars, title_width) =
+             self.render_text_left_side(&self.title, max_length.saturating_sub(marker_width))?;
+-        let marker_chars = if marker.dim {
++        let mut marker_chars = if marker.dim {
+             dimmed_foreground_color(&marker_text, marker.color)
+         } else {
+             foreground_color(&marker_text, marker.color)
+         };
+-        title_chars.extend(marker_chars);
+-        Some((title_chars, title_width + marker_width))
++        marker_chars.extend(title_chars);
++        Some((marker_chars, title_width + marker_width))
+     }
+     fn render_text_left_side(
+         &self,
+@@ -1060,7 +1060,8 @@ impl PaneFrame {
+         let content = graphemes::truncate_end(&self.title, content_max_length, "…").into_owned();
+         let (mut part, mut length) = self.plain_title_part(&content);
+         if let Some((mut marker, marker_length)) = marker_part {
+-            part.append(&mut marker);
++            marker.append(&mut part);
++            part = marker;
+             length += marker_length;
+         }
+         if let Some((mut exit, exit_length)) = exit_part {
