@@ -38,8 +38,10 @@ still attaches and works normally.
 
 `patches/0002-terminal-font-fallback.patch` adds `font_fallback` to the
 `terminal` block: font families tried in order for characters the main font
-lacks, before the bundled symbols, CJK and emoji faces and before the system's
-fallback. Without it, a main font missing a glyph gets whatever the platform
+lacks, before the bundled CJK and emoji faces and before the system's
+fallback. Private-use characters (Nerd Font and powerline icons) still go to
+the bundled Symbols Nerd Font Mono first, so a fallback family that happens to
+carry them cannot draw them shrunk into another font's cell. Without it, a main font missing a glyph gets whatever the platform
 list picks; on macOS that is a hard-coded Menlo-first list that a user cannot
 change, so Claude Code's spinner glyphs (`✢✳✶✻✽`) come from Menlo while `·`
 comes from the main font. A family that does not resolve is skipped with a
@@ -47,7 +49,7 @@ warning, and leaving the key out keeps the old behaviour exactly.
 
     terminal {
         font "Google Sans Code"
-        font_fallback "Iosevka Term" "Symbols Nerd Font Mono"
+        font_fallback "Iosevka Term" "Apple Braille"
     }
 
 The Settings screen's source lists the key too, but release builds embed the
@@ -60,8 +62,8 @@ This patch is not proposed upstream; it lives only in this series.
 
 - dotfiles — the `github:smores56/zellij-build` backend in `global/config.toml`,
   locked in `global/mise.lock`.
-- homelab-platform — `ZELLIJ_BUILD_TAG` in `lib/pins.env`, fetched by the server
-  and laptop Containerfiles.
+- homelab-platform — `scripts/build-image.sh` resolves the newest release at
+  build time for the server and laptop Containerfiles.
 
 Delete this repository once 0.47.0 is released, carries its own fix and
 offers a fallback font list (or `font_fallback` is no longer wanted); the

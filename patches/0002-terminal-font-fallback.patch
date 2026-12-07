@@ -1,5 +1,5 @@
 diff --git a/default-plugins/configuration/src/settings.rs b/default-plugins/configuration/src/settings.rs
-index af7597ea..cb9f39b0 100644
+index af7597e..cb9f39b 100644
 --- a/default-plugins/configuration/src/settings.rs
 +++ b/default-plugins/configuration/src/settings.rs
 @@ -186,6 +186,8 @@ pub enum TextCheck {
@@ -61,23 +61,24 @@ index af7597ea..cb9f39b0 100644
                  },
                  SettingKind::Text(TextCheck::Colour) => {
 diff --git a/example/default.kdl b/example/default.kdl
-index 15fc3fa8..5ff23f1b 100644
+index 15fc3fa..dd4a547 100644
 --- a/example/default.kdl
 +++ b/example/default.kdl
-@@ -741,6 +741,11 @@ web_client {
+@@ -741,6 +741,12 @@ web_client {
  //     font_italic "Iosevka Term"
  //     font_bold_italic "Iosevka Term"
  //
 +//     // Families to try, in order, for characters the font family lacks,
-+//     // before the built-in symbols and emoji and the system's fonts. A
-+//     // family that does not resolve is skipped.
-+//     font_fallback "Symbols Nerd Font Mono" "Noto Sans Mono CJK SC"
++//     // before the built-in emoji and the system's fonts. Nerd Font and
++//     // powerline icons come from the built-in symbols first. A family that
++//     // does not resolve is skipped.
++//     font_fallback "DejaVu Sans Mono" "Noto Sans Mono CJK SC"
 +//
  //     // Font size in points, as other terminals measure it
  //     font_size 12
  //
 diff --git a/zellij-terminal/src/config/options.rs b/zellij-terminal/src/config/options.rs
-index 9fc3ea36..26dbc048 100644
+index 9fc3ea3..26dbc04 100644
 --- a/zellij-terminal/src/config/options.rs
 +++ b/zellij-terminal/src/config/options.rs
 @@ -106,6 +106,13 @@ pub fn resolve(settings: &Settings, mode: Option<HostTerminalThemeMode>) -> Opti
@@ -125,7 +126,7 @@ index 9fc3ea36..26dbc048 100644
      fn per_style_families_reach_the_font_options_and_blank_ones_are_dropped() {
          let options = resolve(
 diff --git a/zellij-terminal/src/text/font.rs b/zellij-terminal/src/text/font.rs
-index 46cb2a63..4c36940a 100644
+index 46cb2a6..4c36940 100644
 --- a/zellij-terminal/src/text/font.rs
 +++ b/zellij-terminal/src/text/font.rs
 @@ -269,6 +269,9 @@ pub struct FontOptions {
@@ -180,16 +181,23 @@ index 46cb2a63..4c36940a 100644
      }
  
 diff --git a/zellij-terminal/src/text/font/clusters.rs b/zellij-terminal/src/text/font/clusters.rs
-index 6e71e9a3..ab351751 100644
+index 6e71e9a..cb5ebfd 100644
 --- a/zellij-terminal/src/text/font/clusters.rs
 +++ b/zellij-terminal/src/text/font/clusters.rs
 @@ -94,13 +94,21 @@ impl FontStack {
          if let Some(font) = self.faces_for(style).find(|font| self.covers(*font, text)) {
              return Some(font);
          }
-+        let suits = |stack: &Self, font: FontId| {
-+            stack.covers(font, text) && !(text_style && stack.has_color(font))
-+        };
+-        if text.chars().any(is_private_use) && self.covers(SYMBOLS_FONT, text) {
+-            return Some(SYMBOLS_FONT);
+-        }
+-        let fallbacks = self.fallbacks.clone();
+         let suits = |stack: &Self, font: FontId| {
+             stack.covers(font, text) && !(text_style && stack.has_color(font))
+         };
++        if text.chars().any(is_private_use) && self.covers(SYMBOLS_FONT, text) {
++            return Some(SYMBOLS_FONT);
++        }
 +        if let Some(font) = self
 +            .user_fallbacks
 +            .iter()
@@ -198,22 +206,16 @@ index 6e71e9a3..ab351751 100644
 +        {
 +            return Some(font);
 +        }
-         if text.chars().any(is_private_use) && self.covers(SYMBOLS_FONT, text) {
-             return Some(SYMBOLS_FONT);
-         }
-         let fallbacks = self.fallbacks.clone();
--        let suits = |stack: &Self, font: FontId| {
--            stack.covers(font, text) && !(text_style && stack.has_color(font))
--        };
++        let fallbacks = self.fallbacks.clone();
          if let Some(font) = fallbacks.iter().copied().find(|font| suits(self, *font)) {
              return Some(font);
          }
 diff --git a/zellij-terminal/src/text/font/lookup.rs b/zellij-terminal/src/text/font/lookup.rs
-index affcfe17..1339e381 100644
+index affcfe1..a4674e0 100644
 --- a/zellij-terminal/src/text/font/lookup.rs
 +++ b/zellij-terminal/src/text/font/lookup.rs
-@@ -66,6 +66,13 @@ impl FontStack {
-                 return Some(self.with_features(glyph, character));
+@@ -71,6 +71,13 @@ impl FontStack {
+                 return Some(glyph);
              }
          }
 +        if let Some(glyph) = self
@@ -223,9 +225,9 @@ index affcfe17..1339e381 100644
 +        {
 +            return Some(glyph);
 +        }
-         if is_private_use(character) {
-             if let Some(glyph) = self.map(SYMBOLS_FONT, character) {
-                 return Some(glyph);
+ 
+         let discovered = self
+             .discovered(style, character)
 @@ -123,6 +130,35 @@ impl FontStack {
          ])
      }
@@ -263,10 +265,10 @@ index affcfe17..1339e381 100644
      pub(super) fn requested_styles(&mut self, options: &FontOptions) -> [Option<StyleFace>; 4] {
          let mut styled = [None; 4];
 diff --git a/zellij-terminal/src/text/font/tests.rs b/zellij-terminal/src/text/font/tests.rs
-index 91e3782d..930be906 100644
+index 91e3782..cff6575 100644
 --- a/zellij-terminal/src/text/font/tests.rs
 +++ b/zellij-terminal/src/text/font/tests.rs
-@@ -1724,6 +1724,116 @@ fn a_font_installed_beside_its_web_font_copy_is_used_rather_than_the_embedded_on
+@@ -1724,6 +1724,120 @@ fn a_font_installed_beside_its_web_font_copy_is_used_rather_than_the_embedded_on
      );
  }
  
@@ -321,7 +323,7 @@ index 91e3782d..930be906 100644
 +}
 +
 +#[test]
-+fn a_fallback_family_takes_private_use_characters_before_the_bundled_symbols() {
++fn the_bundled_symbols_take_private_use_characters_before_a_fallback_family() {
 +    let Some(discovery) = synthetic_discovery() else {
 +        return;
 +    };
@@ -331,10 +333,14 @@ index 91e3782d..930be906 100644
 +    )
 +    .unwrap();
 +    let glyph = glyph_of(&mut stack, FaceStyle::Regular, '\u{f418}');
-+    assert!(
-+        glyph.font.0 > SYMBOLS_FONT.0,
-+        "the bundled symbols won over the fallback family: {:?}",
-+        glyph
++    assert_eq!(
++        glyph.font, SYMBOLS_FONT,
++        "a fallback family took a Nerd Font icon from the bundled symbols"
++    );
++    assert_eq!(
++        stack.cluster_font(FaceStyle::Regular, "\u{f418}"),
++        Some(SYMBOLS_FONT),
++        "a fallback family took a Nerd Font icon cluster from the bundled symbols"
 +    );
 +}
 +
@@ -384,23 +390,24 @@ index 91e3782d..930be906 100644
  fn a_chosen_family_is_used_even_when_system_fonts_are_off() {
      let Some(discovery) = synthetic_discovery() else {
 diff --git a/zellij-utils/assets/config/default.kdl b/zellij-utils/assets/config/default.kdl
-index 15fc3fa8..5ff23f1b 100644
+index 15fc3fa..dd4a547 100644
 --- a/zellij-utils/assets/config/default.kdl
 +++ b/zellij-utils/assets/config/default.kdl
-@@ -741,6 +741,11 @@ web_client {
+@@ -741,6 +741,12 @@ web_client {
  //     font_italic "Iosevka Term"
  //     font_bold_italic "Iosevka Term"
  //
 +//     // Families to try, in order, for characters the font family lacks,
-+//     // before the built-in symbols and emoji and the system's fonts. A
-+//     // family that does not resolve is skipped.
-+//     font_fallback "Symbols Nerd Font Mono" "Noto Sans Mono CJK SC"
++//     // before the built-in emoji and the system's fonts. Nerd Font and
++//     // powerline icons come from the built-in symbols first. A family that
++//     // does not resolve is skipped.
++//     font_fallback "DejaVu Sans Mono" "Noto Sans Mono CJK SC"
 +//
  //     // Font size in points, as other terminals measure it
  //     font_size 12
  //
 diff --git a/zellij-utils/src/data.rs b/zellij-utils/src/data.rs
-index 3ffbc257..5d13c777 100644
+index 3ffbc25..5d13c77 100644
 --- a/zellij-utils/src/data.rs
 +++ b/zellij-utils/src/data.rs
 @@ -5678,6 +5678,7 @@ setting_keys! {
@@ -412,7 +419,7 @@ index 3ffbc257..5d13c777 100644
      TerminalCursorBlink => (Terminal, "cursor_blink", false, Flag),
      TerminalCursorUnfocusedHollow => (Terminal, "cursor_unfocused_hollow", false, Flag),
 diff --git a/zellij-utils/src/input/terminal.rs b/zellij-utils/src/input/terminal.rs
-index db07bdb4..adca0ca0 100644
+index db07bdb..adca0ca 100644
 --- a/zellij-utils/src/input/terminal.rs
 +++ b/zellij-utils/src/input/terminal.rs
 @@ -544,6 +544,7 @@ pub struct TerminalConfig {
@@ -515,7 +522,7 @@ index db07bdb4..adca0ca0 100644
      fn paste_keys_with_no_values_claims_no_chords() {
          assert_eq!(
 diff --git a/zellij-utils/src/input/unit/config_settings_test.rs b/zellij-utils/src/input/unit/config_settings_test.rs
-index 55d5d254..2e004470 100644
+index 55d5d25..2e00447 100644
 --- a/zellij-utils/src/input/unit/config_settings_test.rs
 +++ b/zellij-utils/src/input/unit/config_settings_test.rs
 @@ -158,6 +158,7 @@ const EVERY_WINDOW_SETTING_SET: &str = "terminal {
@@ -527,7 +534,7 @@ index 55d5d254..2e004470 100644
      cursor_blink false
      cursor_unfocused_hollow false
 diff --git a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__default_config_with_no_cli_arguments.snap b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__default_config_with_no_cli_arguments.snap
-index a58a5b41..2ca6e311 100644
+index a58a5b4..2ca6e31 100644
 --- a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__default_config_with_no_cli_arguments.snap
 +++ b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__default_config_with_no_cli_arguments.snap
 @@ -11972,6 +11972,7 @@ Config {
@@ -539,7 +546,7 @@ index a58a5b41..2ca6e311 100644
          hide_pointer_while_typing: None,
          cursor_unfocused_hollow: None,
 diff --git a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_env_vars_override_config_env_vars.snap b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_env_vars_override_config_env_vars.snap
-index 50bda7c2..18e34f61 100644
+index 50bda7c..18e34f6 100644
 --- a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_env_vars_override_config_env_vars.snap
 +++ b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_env_vars_override_config_env_vars.snap
 @@ -11976,6 +11976,7 @@ Config {
@@ -551,7 +558,7 @@ index 50bda7c2..18e34f61 100644
          hide_pointer_while_typing: None,
          cursor_unfocused_hollow: None,
 diff --git a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_keybinds_override_config_keybinds.snap b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_keybinds_override_config_keybinds.snap
-index 816e4b01..494454d9 100644
+index 816e4b0..494454d 100644
 --- a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_keybinds_override_config_keybinds.snap
 +++ b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_keybinds_override_config_keybinds.snap
 @@ -5545,6 +5545,7 @@ Config {
@@ -563,7 +570,7 @@ index 816e4b01..494454d9 100644
          hide_pointer_while_typing: None,
          cursor_unfocused_hollow: None,
 diff --git a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_themes_override_config_themes.snap b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_themes_override_config_themes.snap
-index e4107746..8536f294 100644
+index e410774..8536f29 100644
 --- a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_themes_override_config_themes.snap
 +++ b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_themes_override_config_themes.snap
 @@ -13749,6 +13749,7 @@ Config {
@@ -575,7 +582,7 @@ index e4107746..8536f294 100644
          hide_pointer_while_typing: None,
          cursor_unfocused_hollow: None,
 diff --git a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_ui_config_overrides_config_ui_config.snap b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_ui_config_overrides_config_ui_config.snap
-index 2e87385e..9a159e42 100644
+index 2e87385..9a159e4 100644
 --- a/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_ui_config_overrides_config_ui_config.snap
 +++ b/zellij-utils/src/snapshots/zellij_utils__setup__setup_test__layout_ui_config_overrides_config_ui_config.snap
 @@ -11972,6 +11972,7 @@ Config {

@@ -1,0 +1,4 @@
+# The toolchain upstream's rust-toolchain.toml pins at zellij.sha, for building
+# and testing the patch series locally.
+[tools]
+rust = { version = "1.95.0", components = "rustfmt,clippy" }
